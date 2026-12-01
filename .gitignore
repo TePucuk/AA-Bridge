@@ -30,3 +30,6 @@ usbmon-*.log
 
 # raw device logcat dumps (contain car/device IDs)
 cl*.txt
+
+# Android bug reports (contain personal phone data)
+bugreport-*.zip

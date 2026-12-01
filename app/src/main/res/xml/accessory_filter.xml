@@ -16,4 +16,10 @@
     <usb-accessory
         manufacturer="Neusoft"
         model="QDriveLink" />
+    <!-- Toyota/Daihatsu T-Link head units (JVCKenwood, VNC Automotive viewer).
+         Strings taken from a real Raize 2025 attach (UsbDeviceManager log).
+         Only the diagnostic sniffer runs for it: the protocol is not implemented. -->
+    <usb-accessory
+        manufacturer="com.jvckenwood"
+        model="tlink" />
 </resources>

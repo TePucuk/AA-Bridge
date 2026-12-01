@@ -80,6 +80,7 @@ class UsbSnifferDiagnostic(private val context: Context) {
         val buffer = ByteArray(16 * 1024)
         var totalRead = 0L
         var firstRead = true
+        val openedAt = System.currentTimeMillis()
         while (running.get()) {
             val n = try {
                 conn.input.read(buffer)
@@ -97,6 +98,8 @@ class UsbSnifferDiagnostic(private val context: Context) {
 
             if (firstRead) {
                 Log.i(TAG, "readLoop: first bytes received, n=$n")
+                // Who speaks first, and how soon, tells a host-first handshake from one waiting on us.
+                logger.log("First bytes ${System.currentTimeMillis() - openedAt} ms after open")
                 firstRead = false
             }
 
@@ -105,6 +108,7 @@ class UsbSnifferDiagnostic(private val context: Context) {
             ConnectionStateHolder.update { it.copy(bytesRead = totalRead) }
         }
         Log.i(TAG, "readLoop: exiting, totalRead=$totalRead")
+        logger.log("Read loop ended after ${System.currentTimeMillis() - openedAt} ms, $totalRead bytes total")
         // Link died on its own: release the accessory fd, or Android won't
         // offer the app chooser on the next plug-in until we're force-quit.
         if (running.compareAndSet(true, false)) {

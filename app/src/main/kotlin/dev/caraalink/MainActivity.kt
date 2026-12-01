@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        /** AOA manufacturer string of Toyota/Daihatsu T-Link head units. */
+        private const val TLINK_MANUFACTURER = "com.jvckenwood"
     }
 
     private var supportBanner by mutableStateOf(false)
@@ -178,9 +180,11 @@ class MainActivity : ComponentActivity() {
         if (dev.caraalink.ui.isRepeatedAttach(recreated || fromRecents, dev.caraalink.connection.ConnectionStateHolder.snapshot)) return
         @Suppress("DEPRECATION")
         val accessory = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY) ?: return
-        Log.i(TAG, "maybeAutoStartOnAttach: launched via attach intent, starting car session")
+        // T-Link (VNC Automotive) isn't spoken yet: just record what the head unit sends.
+        val tlink = accessory.manufacturer == TLINK_MANUFACTURER
+        Log.i(TAG, "maybeAutoStartOnAttach: launched via attach intent, starting ${if (tlink) "T-Link sniffer" else "car session"}")
         val serviceIntent = Intent(this, UsbLinkForegroundService::class.java)
-            .setAction(UsbLinkForegroundService.ACTION_START_SESSION)
+            .setAction(if (tlink) UsbLinkForegroundService.ACTION_START_SNIFFER else UsbLinkForegroundService.ACTION_START_SESSION)
             .putExtra(UsbManager.EXTRA_ACCESSORY, accessory)
         startForegroundService(serviceIntent)
     }
