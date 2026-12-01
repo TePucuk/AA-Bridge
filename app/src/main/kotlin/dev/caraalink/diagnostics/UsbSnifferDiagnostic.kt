@@ -8,7 +8,6 @@ import dev.caraalink.connection.ConnectionStateHolder
 import dev.caraalink.usb.UsbAccessoryConnection
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Diagnostic-only mode: opens the USB accessory connection (same confirmed
@@ -22,6 +21,9 @@ import java.util.concurrent.atomic.AtomicLong
  * sends before that point is still real, useful evidence — this is not a
  * substitute for a full capture, just a way to get a first look without
  * extra hardware.
+ *
+ * Exception: a T-Link head unit won't say anything until the phone does, so
+ * for one the sniffer also runs [TLinkProbe] to open the conversation.
  */
 class UsbSnifferDiagnostic(private val context: Context) {
 
@@ -30,7 +32,7 @@ class UsbSnifferDiagnostic(private val context: Context) {
     private var connection: UsbAccessoryConnection? = null
     private var readThread: Thread? = null
     private var probeThread: Thread? = null
-    private val bytesSeen = AtomicLong(0)
+    @Volatile private var tlinkProbe: TLinkProbe? = null
 
     fun isRunning(): Boolean = running.get()
 
@@ -62,40 +64,48 @@ class UsbSnifferDiagnostic(private val context: Context) {
             )
         }
 
-        bytesSeen.set(0)
+        tlinkProbe = null
         readThread = Thread({ readLoop(conn) }, "UsbSnifferDiagnostic").also { it.start() }
         if (isTLink(accessory)) {
-            probeThread = Thread({ sendRfbProbe(conn) }, "UsbSnifferProbe").also { it.start() }
+            probeThread = Thread({ runTLinkProbe(conn) }, "UsbSnifferProbe").also { it.start() }
         }
     }
 
     /**
-     * The Raize's T-Link head unit sent 0 bytes over 36 s of silence, so it
-     * likely waits for the phone. T-Link is VNC-based with the phone as the
-     * server, and an RFB server speaks first with its version string. If the
-     * head unit is still silent after [PROBE_DELAY_MS], send that and log
-     * whatever comes back.
+     * The Raize's T-Link head unit stays silent until the phone speaks, and a
+     * bare RFB version string got no answer either: it waits for the AAP
+     * bearer hello first (see [TLinkProbe]). Send that right away, as T-Link
+     * does, then keep the V2 link alive once the host answers.
      */
-    private fun sendRfbProbe(conn: UsbAccessoryConnection) {
+    private fun runTLinkProbe(conn: UsbAccessoryConnection) {
+        val writeLock = Any()
+        val probe = TLinkProbe(logger) { bytes -> synchronized(writeLock) { writeRetrying(conn, bytes) } }
+        tlinkProbe = probe
         try {
-            Thread.sleep(PROBE_DELAY_MS)
+            probe.start()
+            while (running.get()) {
+                Thread.sleep(KEEPALIVE_MS)
+                probe.keepalive()
+            }
         } catch (_: InterruptedException) {
-            return
-        }
-        if (!running.get()) return
-        if (bytesSeen.get() > 0) {
-            logger.log("Head unit spoke first; RFB probe not sent")
-            return
-        }
-        try {
-            conn.output.write(RFB_VERSION)
-            conn.output.flush()
-            Log.i(TAG, "sendRfbProbe: sent RFB version string")
-            logger.log("Head unit silent for $PROBE_DELAY_MS ms, sent RFB probe")
-            logger.logBytes("TX", RFB_VERSION, RFB_VERSION.size)
         } catch (e: IOException) {
-            Log.w(TAG, "sendRfbProbe: write failed", e)
-            logger.log("ERROR writing RFB probe: ${e.message}")
+            Log.w(TAG, "T-Link probe write failed", e)
+            logger.log("ERROR writing to T-Link head unit: ${e.message}")
+        }
+    }
+
+    /** T-Link retries a failing write 20 times, 50 ms apart, before giving up. */
+    private fun writeRetrying(conn: UsbAccessoryConnection, bytes: ByteArray) {
+        var tries = 20
+        while (true) {
+            try {
+                conn.output.write(bytes)
+                conn.output.flush()
+                return
+            } catch (e: IOException) {
+                if (--tries <= 0 || !running.get()) throw e
+                Thread.sleep(50)
+            }
         }
     }
 
@@ -146,8 +156,15 @@ class UsbSnifferDiagnostic(private val context: Context) {
             }
 
             totalRead += n
-            bytesSeen.set(totalRead)
             logger.logBytes("RX", buffer, n)
+            try {
+                tlinkProbe?.onRx(buffer.copyOf(n))
+            } catch (e: Exception) {
+                // A failed reply ends the probe, not the capture.
+                Log.w(TAG, "T-Link probe reply failed", e)
+                logger.log("ERROR answering T-Link head unit: ${e.message}")
+                tlinkProbe = null
+            }
             ConnectionStateHolder.update { it.copy(bytesRead = totalRead) }
         }
         Log.i(TAG, "readLoop: exiting, totalRead=$totalRead")
@@ -162,7 +179,6 @@ class UsbSnifferDiagnostic(private val context: Context) {
 
     companion object {
         private const val TAG = "UsbSnifferDiagnostic"
-        private const val PROBE_DELAY_MS = 5_000L
-        private val RFB_VERSION = "RFB 003.008\n".toByteArray(Charsets.US_ASCII)
+        private const val KEEPALIVE_MS = 1_000L
     }
 }

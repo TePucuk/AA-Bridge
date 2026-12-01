@@ -206,6 +206,12 @@ class UsbLinkForegroundService : Service() {
 
     private fun beginSniffing(accessory: UsbAccessory) {
         Log.i(TAG, "beginSniffing: ${accessory.manufacturer}/${accessory.model}")
+        // One plug-in can deliver the attach intent twice within milliseconds; restarting closed
+        // the first sniffer's accessory fd under the second, and both died (seen on a Raize).
+        if (sniffer?.isRunning() == true) {
+            Log.i(TAG, "beginSniffing: already sniffing, ignoring repeat start")
+            return
+        }
         adbProbe?.stop()
         sniffer?.stop()
         val s = UsbSnifferDiagnostic(this)
