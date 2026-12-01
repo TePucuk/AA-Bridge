@@ -651,7 +651,9 @@ class UsbLinkForegroundService : Service() {
     private fun cableStatus(snapshot: ConnectionSnapshot): String = when (snapshot.phase) {
         ConnectionPhase.STREAMING -> getString(R.string.fgs_connected)
         ConnectionPhase.ERROR -> getString(R.string.fgs_problem)
-        ConnectionPhase.SNIFFING -> "Diagnostic sniffer running (${snapshot.bytesRead} bytes)"
+        ConnectionPhase.SNIFFING ->
+            if (snapshot.bytesRead == 0L) "Sniffer waiting for the head unit, keep the cable in (0 bytes)"
+            else "Diagnostic sniffer running (${snapshot.bytesRead} bytes)"
         else -> getString(R.string.fgs_connecting)
     }
 
