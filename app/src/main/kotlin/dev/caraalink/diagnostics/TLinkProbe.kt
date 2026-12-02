@@ -14,6 +14,9 @@ import java.util.UUID
  * - Host answers either the 10-byte [FF FF 00 00 0A 0A "HOST"] (V1: plain
  *   stream from then on) or a 44-byte [MAGIC "v02" 00 00 00][host id][phone id]
  *   (V2: phone id must be ours).
+ * - A v02 frame that doesn't echo our id (the Raize's head unit sends
+ *   [host id][16 x 00] every second until it links) isn't fatal: T-Link just
+ *   sends hello + DEV again and waits another second, until the echo comes.
  * - In V2 every USB transfer starts with a 44-byte header: phone to host
  *   [v02 header][phone id][host id], host to phone [v02 header][host id][phone id].
  *   The phone sends a header-only keepalive every second, and T-Link drops a
@@ -43,7 +46,9 @@ object TLinkAap {
         class V2(val hostId: ByteArray) : Host()
         /** Not enough bytes yet. */
         object Pending : Host()
-        /** A V2 reply that doesn't echo our id, or bytes that aren't a handshake at all. */
+        /** A v02 frame from the host that doesn't echo our id (yet). */
+        class Unlinked(val hostId: ByteArray, val echo: ByteArray) : Host()
+        /** Bytes that aren't a handshake at all. */
         object Mismatch : Host()
     }
 
@@ -53,7 +58,8 @@ object TLinkAap {
         val n = minOf(b.size, V2.size)
         if (!b.copyOf(n).contentEquals(V2.copyOf(n))) return Host.Mismatch
         if (b.size < HEADER) return Host.Pending
-        if (!b.copyOfRange(28, HEADER).contentEquals(phoneId)) return Host.Mismatch
+        val echo = b.copyOfRange(28, HEADER)
+        if (!echo.contentEquals(phoneId)) return Host.Unlinked(b.copyOfRange(12, 28), echo)
         return Host.V2(b.copyOfRange(12, 28))
     }
 
@@ -98,18 +104,50 @@ class TLinkProbe(
     @Volatile var txHeader: ByteArray? = null
         private set
     private var rfbMinor = 8
+    /** The host id from its unlinked v02 frames, once one has arrived. */
+    private var hostId: ByteArray? = null
+    private var helloTries = 0
 
+    @Synchronized
     fun start() {
         logger.log("T-Link: sending V2 hello, phone id ${hex(phoneId)}")
-        send(TLinkAap.hello(phoneId), framed = false)
+        sendHello(TLinkAap.hello(phoneId))
+    }
+
+    /**
+     * Called every second. Before the host links, resends the hello as
+     * T-Link does; after, sends the header-only V2 keepalive.
+     */
+    @Synchronized
+    fun keepalive() {
+        if (step != Step.HOST) {
+            txHeader?.let { write(it) }
+            return
+        }
+        if (++helloTries > MAX_HELLO_TRIES) {
+            logger.log("T-Link: host never echoed our id after $MAX_HELLO_TRIES hellos, giving up")
+            step = Step.DONE
+            return
+        }
+        val host = hostId
+        // T-Link only ever resends the plain hello. If that hasn't linked after a
+        // few tries, alternate with one that already echoes the host's id, in
+        // case this head unit wants both ids before it answers.
+        if (host != null && helloTries > PLAIN_TRIES && helloTries % 2 == 1) {
+            logger.log("T-Link: hello try $helloTries, echoing host id ${hex(host)}")
+            sendHello(TLinkAap.header(phoneId, host))
+        } else {
+            logger.log("T-Link: hello try $helloTries, plain")
+            sendHello(TLinkAap.hello(phoneId))
+        }
+    }
+
+    private fun sendHello(hello: ByteArray) {
+        send(hello, framed = false)
         send(TLinkAap.DEVICE_HANDSHAKE, framed = false)
     }
 
-    /** Header-only V2 keepalive; T-Link sends one every second. */
-    fun keepalive() {
-        txHeader?.let { write(it) }
-    }
-
+    @Synchronized
     fun onRx(data: ByteArray) {
         val body = if (step == Step.HOST) data else if (txHeader != null) TLinkAap.unwrap(data) else data
         pending += body
@@ -119,6 +157,15 @@ class TLinkProbe(
     private fun advance(): Boolean = when (step) {
         Step.HOST -> when (val host = TLinkAap.parseHost(pending, phoneId)) {
             is TLinkAap.Host.Pending -> false
+            is TLinkAap.Host.Unlinked -> {
+                if (!host.hostId.contentEquals(hostId)) {
+                    val echo = if (host.echo.all { it == 0.toByte() }) "no phone id yet" else "phone id ${hex(host.echo)}"
+                    logger.log("T-Link: host v02 frame, host id ${hex(host.hostId)}, $echo; will resend hello")
+                    hostId = host.hostId
+                }
+                pending = pending.copyOfRange(TLinkAap.HEADER, pending.size)
+                true
+            }
             is TLinkAap.Host.Mismatch -> {
                 logger.log("T-Link: unexpected host handshake ${hex(pending)}")
                 step = Step.DONE
@@ -131,7 +178,7 @@ class TLinkProbe(
                 true
             }
             is TLinkAap.Host.V2 -> {
-                logger.log("T-Link: host answered v02, V2 framing, host id ${hex(host.hostId)}")
+                logger.log("T-Link: host answered v02, V2 framing, host id ${hex(host.hostId)}, after $helloTries resends")
                 txHeader = TLinkAap.header(phoneId, host.hostId)
                 pending = TLinkAap.unwrap(pending.copyOfRange(TLinkAap.HEADER, pending.size))
                 sendRfbVersion()
@@ -200,6 +247,11 @@ class TLinkProbe(
     }
 
     companion object {
+        /** Hellos T-Link-style before also trying the echoing variant. */
+        private const val PLAIN_TRIES = 4
+        /** The Raize's head unit stopped sending after ~27 s. */
+        private const val MAX_HELLO_TRIES = 30
+
         fun hex(b: ByteArray) = b.joinToString("") { String.format("%02X", it) }
     }
 }

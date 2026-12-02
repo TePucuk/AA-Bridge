@@ -36,7 +36,7 @@ class TLinkProbeTest {
     fun waitsOnPartialAnswersAndRejectsForeignOnes() {
         assertSame(TLinkAap.Host.Pending, TLinkAap.parseHost(hex("FF FF 00 00 0A 0A 48 4F"), phone))
         assertSame(TLinkAap.Host.Pending, TLinkAap.parseHost(v02 + host, phone))
-        assertSame(TLinkAap.Host.Mismatch, TLinkAap.parseHost(v02 + host + host, phone))
+        assertTrue(TLinkAap.parseHost(v02 + host + ByteArray(16), phone) is TLinkAap.Host.Unlinked)
         assertSame(TLinkAap.Host.Mismatch, TLinkAap.parseHost("RFB 003.008\n".toByteArray(), phone))
     }
 
@@ -76,6 +76,29 @@ class TLinkProbeTest {
         sent.clear()
         probe.keepalive()
         assertArrayEquals(header, sent.single())
+    }
+
+    @Test
+    fun resendsHelloUntilTheHostEchoesOurId() {
+        val sent = ArrayList<ByteArray>()
+        val probe = TLinkProbe(mock(DiagnosticLogger::class.java)) { sent += it }
+        probe.start()
+        val ourId = sent[0].copyOfRange(12, 28)
+
+        // What the Raize sends: its own id, ours still zero.
+        probe.onRx(v02 + host + ByteArray(16))
+        assertNull(probe.txHeader)
+        sent.clear()
+        probe.keepalive()
+        assertArrayEquals(TLinkAap.hello(ourId), sent[0])
+        assertArrayEquals(TLinkAap.DEVICE_HANDSHAKE, sent[1])
+
+        // After the plain tries, every other hello already echoes the host id.
+        repeat(4) { probe.keepalive() }
+        assertArrayEquals(v02 + ourId + host, sent[sent.size - 2])
+
+        probe.onRx(v02 + host + ourId)
+        assertArrayEquals(v02 + ourId + host, probe.txHeader)
     }
 
     @Test
