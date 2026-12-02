@@ -9,7 +9,7 @@ dan push setiap kali ada progres.
 
 ## Cara kerja
 
-- Laptop tidak punya JDK atau Android SDK. APK di-build oleh GitHub Actions di fork
+- salah satu Laptop tidak punya JDK atau Android SDK. APK di-build oleh GitHub Actions di fork
   https://github.com/TePucuk/AA-Bridge, yang hanya berjalan saat ada push ke `main` atau PR.
   Artifact hasilnya bernama `app-debug`.
 - Branch kerja `raize-tlink-sniffer` di-fast-forward ke `fork/main` supaya CI jalan.
